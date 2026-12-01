@@ -238,13 +238,84 @@ pub fn ops_in_range(base: &str, tip: &str) -> Result<Vec<Op>> {
         "--format=%H%x00%B%x00",
         &range,
     ])?;
-    let mut all = Vec::new();
-    let mut iter = raw.split('\0');
-    while let (Some(_sha), Some(body)) = (iter.next(), iter.next()) {
-        let ops = ops_from_commit_body(body)?;
-        all.extend(ops);
+    let (all, skipped) = collect_range_ops(&raw);
+    for (sha, err) in &skipped {
+        eprintln!(
+            "llm-edit: skipping the ops block of commit {}: {} (its files merge by AST or text instead)",
+            sha, err
+        );
     }
     Ok(all)
+}
+
+/// Parse a `git log --format=%H%x00%B%x00` stream into one op stream,
+/// oldest first. A commit whose ops block does not parse (for example a
+/// line truncated when the message was written) contributes no ops and
+/// is returned in the second vec as `(sha, error)`. Skipping it is safe:
+/// `plan_merge` uses the semantic result for a file only when replaying
+/// the recorded ops reproduces that side's file exactly, so the files
+/// that commit touched fall back to the AST or diff3 merge.
+pub fn collect_range_ops(raw: &str) -> (Vec<Op>, Vec<(String, String)>) {
+    let mut all = Vec::new();
+    let mut skipped = Vec::new();
+    let mut iter = raw.split('\0');
+    while let (Some(sha), Some(body)) = (iter.next(), iter.next()) {
+        match ops_from_commit_body(body) {
+            Ok(ops) => all.extend(ops),
+            Err(e) => skipped.push((sha.trim().to_string(), e.to_string())),
+        }
+    }
+    (all, skipped)
+}
+
+#[cfg(test)]
+mod range_ops_tests {
+    use super::{OPS_BLOCK_CLOSE, OPS_BLOCK_OPEN, collect_range_ops};
+
+    fn record(sha: &str, ops_lines: &[&str]) -> String {
+        let mut body = String::from("subject\n\n");
+        if !ops_lines.is_empty() {
+            body.push_str(OPS_BLOCK_OPEN);
+            body.push('\n');
+            for l in ops_lines {
+                body.push_str(l);
+                body.push('\n');
+            }
+            body.push_str(OPS_BLOCK_CLOSE);
+            body.push('\n');
+        }
+        // git log puts a newline between records, so the next sha starts with one.
+        format!("\n{sha}\0{body}\0")
+    }
+
+    const GOOD: &str = r#"{"op":"delete_file","file":"a.txt"}"#;
+
+    #[test]
+    fn a_truncated_ops_line_skips_only_that_commit() {
+        let truncated = r#"{"op":"delete_file","file":"b.t…"#;
+        let raw = format!(
+            "{}{}{}",
+            record("1111", &[GOOD]),
+            record("2222", &[GOOD, truncated]),
+            record("3333", &[GOOD])
+        );
+        let (ops, skipped) = collect_range_ops(&raw);
+        assert_eq!(
+            ops.len(),
+            2,
+            "1111 and 3333 keep their ops; 2222 contributes none"
+        );
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, "2222");
+    }
+
+    #[test]
+    fn a_clean_range_skips_nothing() {
+        let raw = format!("{}{}", record("1111", &[GOOD]), record("2222", &[]));
+        let (ops, skipped) = collect_range_ops(&raw);
+        assert_eq!(ops.len(), 1);
+        assert!(skipped.is_empty());
+    }
 }
 
 /// Render a slice of ops into a commit-body block (including the
