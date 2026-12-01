@@ -270,7 +270,7 @@ pub fn collect_range_ops(raw: &str) -> (Vec<Op>, Vec<(String, String)>) {
 
 #[cfg(test)]
 mod range_ops_tests {
-    use super::{collect_range_ops, OPS_BLOCK_CLOSE, OPS_BLOCK_OPEN};
+    use super::{OPS_BLOCK_CLOSE, OPS_BLOCK_OPEN, collect_range_ops};
 
     fn record(sha: &str, ops_lines: &[&str]) -> String {
         let mut body = String::from("subject\n\n");
@@ -300,7 +300,11 @@ mod range_ops_tests {
             record("3333", &[GOOD])
         );
         let (ops, skipped) = collect_range_ops(&raw);
-        assert_eq!(ops.len(), 2, "1111 and 3333 keep their ops; 2222 contributes none");
+        assert_eq!(
+            ops.len(),
+            2,
+            "1111 and 3333 keep their ops; 2222 contributes none"
+        );
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].0, "2222");
     }
